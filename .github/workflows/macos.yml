@@ -1,0 +1,34 @@
+# touchenv for macOS: build for both architectures, tests/run.sh and the command-line contract, on GitHub's Macs so
+# nothing heavy runs on the maintainer's own. The build here is unsigned and never published: release builds are
+# still signed and notarized by release.sh (docs/building.md). Nothing here touches the Keychain or Touch ID.
+name: macos
+
+on:
+  push:
+    paths: ["touchenv.swift", "tests/**", "conformance/**", ".github/workflows/macos.yml"]
+  pull_request:
+    paths: ["touchenv.swift", "tests/**", "conformance/**", ".github/workflows/macos.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
+      - name: Build (arm64 and x86_64, as build.sh does)
+        run: |
+          swift --version
+          swiftc -Osize -target arm64-apple-macos13 touchenv.swift -o touchenv-arm64
+          swiftc -Osize -target x86_64-apple-macos13 touchenv.swift -o touchenv-x86_64
+          lipo -create touchenv-arm64 touchenv-x86_64 -output touchenv
+      - name: Tests (SSH, standing grants, --password, masking, --totp, agent hints)
+        run: tests/run.sh
+      - name: Command-line contract (same cases as the Windows build)
+        run: conformance/run.sh ./touchenv
