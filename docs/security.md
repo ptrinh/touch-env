@@ -138,9 +138,9 @@ grant of synced secrets with a six-digit code (RFC 6238: HMAC-SHA1, 30 seconds),
 
 ## The menu bar and notices
 
-The lock icon in the menu bar shows while a 5-minute approval or timed grant is on, with the time left and **Lock
-Now**; its menu also lists standing grants. Each use of an approval or grant flashes a notice at the top right.
-Standing-grant reads and `--password` reads show no notice: they are in the access log. A grant made with a code
+The lock icon in the menu bar shows while a 5-minute approval or timed grant is on, in a ring that shrinks as the
+time runs out; its menu shows each one's time left and **Lock Now**, and also lists standing grants. Each use of an
+approval or grant flashes a notice at the top right. Standing-grant reads and `--password` reads show no notice: they are in the access log. A grant made with a code
 shows in the menu bar like any timed grant, and each use of it flashes the notice.
 
 ## The log

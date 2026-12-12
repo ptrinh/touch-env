@@ -90,7 +90,7 @@ import LocalAuthenticationEmbeddedUI
 import OpenDirectory
 import Security
 
-let version = "1.9.3"
+let version = "1.9.4"
 let service = "touchenv"
 let usage = """
 touchenv \(version) — secrets in the macOS Keychain, every read behind Touch ID
@@ -1576,13 +1576,24 @@ final class Agent: NSObject {
         var expires: Date { secrets.values.map(\.expires).max() ?? .distantPast }
     }
     /// From touchenv grant: covers the requester (pid, start) and every process below it.
-    struct Grant { var pid: pid_t; var start: UInt64; var who: String; var secrets: [String: Data]; var expires: Date; var uses: Int }
+    struct Grant {
+        var pid: pid_t; var start: UInt64; var who: String; var secrets: [String: Data]; var expires: Date; var uses: Int
+        /// When it was given: where the ring around the menu bar icon starts.
+        var since = Date()
+    }
     var approvals: [pid_t: Approval] = [:]
     var grants: [Grant] = []
     var listener: DispatchSourceRead?
     var statusItem: NSStatusItem!
     var notice: NSPanel?
     let born = Date()
+    /// Set once anything was on: from then on, empty means quit.
+    var everOn = false
+    /// The ring's step now in the menu bar, so its icon is redrawn only when it moves.
+    var shownStep: Int?
+    /// When each countdown line of the menu ends, by its text; and the menu items that show a countdown.
+    var lineEnds: [String: Date] = [:]
+    var liveItems: [(item: NSMenuItem, line: String, ends: Date)] = []
     var standingPrograms: [String] = []
     var standingCheckedAt = Date.distantPast
     var key: SymmetricKey!
@@ -1662,9 +1673,10 @@ final class Agent: NSObject {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "lock.open.fill", accessibilityDescription: "touchenv")
-        statusItem.button?.imagePosition = .imageLeading
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [unowned self] _ in self.tick() }
+        statusItem.button?.image = Agent.ringIcon(left: 1)
+        statusItem.button?.imagePosition = .imageOnly
+        // In the common modes, so the countdowns go on while the menu is open.
+        RunLoop.main.add(Timer(timeInterval: 1, repeats: true) { [unowned self] _ in self.tick() }, forMode: .common)
         app.run()
         exit(0)
     }
@@ -1810,6 +1822,42 @@ final class Agent: NSObject {
         }
     }
 
+    static let ringSteps = 120
+
+    /// The menu bar icon: the open lock inside a ring whose arc, from 12 o'clock clockwise, is the share of time left.
+    /// A template image, so it follows the menu bar's light or dark look.
+    static func ringIcon(left: Double) -> NSImage {
+        let left = min(max(left, 0), 1)
+        let size = NSSize(width: 18, height: 18)
+        let lock = NSImage(systemSymbolName: "lock.open.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 8.5, weight: .semibold))
+        let image = NSImage(size: size, flipped: false) { rect in
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            let radius = rect.width / 2 - 1.25
+            let track = NSBezierPath()
+            track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+            track.lineWidth = 1.5
+            NSColor.black.withAlphaComponent(0.25).setStroke()
+            track.stroke()
+            if left > 0 {
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - 360 * left, clockwise: true)
+                arc.lineWidth = 1.5
+                arc.lineCapStyle = .round
+                NSColor.black.setStroke()
+                arc.stroke()
+            }
+            if let lock {
+                let s = lock.size
+                lock.draw(in: NSRect(x: center.x - s.width / 2, y: center.y - s.height / 2, width: s.width, height: s.height))
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "touchenv"
+        return image
+    }
+
     /// "until 14:05:30".
     static func until(_ date: Date) -> String {
         "until " + DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .medium)
@@ -1819,17 +1867,22 @@ final class Agent: NSObject {
     /// what is on changes.
     func menuLines(now: Date) -> [String] {
         var lines: [String] = []
+        lineEnds = [:]
         for approval in approvals.values.sorted(by: { $0.who < $1.who }) {
             for group in Agent.groups(approval, now: now) {
                 let names = group.names.joined(separator: ", ")
-                lines.append("\(approval.who) can \(group.signOnly ? "sign with" : "read") \(names) without asking, "
-                             + Agent.until(group.expires))
+                let line = "\(approval.who) can \(group.signOnly ? "sign with" : "read") \(names) without asking, "
+                    + Agent.until(group.expires)
+                lines.append(line)
+                lineEnds[line] = group.expires
             }
         }
         for grant in grants.sorted(by: { $0.who < $1.who }) {
             let names = grant.secrets.keys.sorted().joined(separator: ", ")
-            lines.append("\(grant.who) and what it runs can read \(names) without asking: \(times(grant.uses)), "
-                         + Agent.until(grant.expires))
+            let line = "\(grant.who) and what it runs can read \(names) without asking: \(times(grant.uses)), "
+                + Agent.until(grant.expires)
+            lines.append(line)
+            lineEnds[line] = grant.expires
         }
         if !standingPrograms.isEmpty {
             let count = standingPrograms.count
@@ -1840,7 +1893,7 @@ final class Agent: NSObject {
     }
 
     /// Drops what expired or whose requester ended; quits when nothing is left. The menu is rebuilt only when its
-    /// lines change; the time left in the menu bar, every second.
+    /// lines change; the ring in the menu bar and the countdowns in the menu, every second.
     func tick() {
         let now = Date()
         approvals = approvals.compactMapValues { approval in
@@ -1849,25 +1902,41 @@ final class Agent: NSObject {
             return approval.secrets.isEmpty ? nil : approval
         }.filter { pid, approval in startTime(pid) == approval.start }
         grants = grants.filter { $0.expires > now && $0.uses > 0 && startTime($0.pid) == $0.start }
-        guard let last = (approvals.values.map(\.expires) + grants.map(\.expires)).max() else {
+        // Each thing that is on, from when it was given to when it ends; the ring follows the one that ends last.
+        let spans = approvals.values.flatMap { $0.secrets.values.map { ($0.expires.addingTimeInterval(-approvalLength), $0.expires) } }
+            + grants.map { ($0.since, $0.expires) }
+        guard let last = spans.max(by: { $0.1 < $1.1 }) else {
             // Empty: quit, except in the first seconds, while whoever started the agent is still sending its approval,
             // and while the notice of the last use is still on screen.
-            if notice == nil, now.timeIntervalSince(born) > 10 || statusItem.button?.title.isEmpty == false {
+            if notice == nil, now.timeIntervalSince(born) > 10 || everOn {
                 unlink(agentSocketPath())
                 exit(0)
             }
             return
         }
-        let left = Int(last.timeIntervalSince(now).rounded(.up))
-        statusItem.button?.title = " " + clock(left)
+        everOn = true
+        let left = Int(last.1.timeIntervalSince(now).rounded(.up))
+        let whole = max(last.1.timeIntervalSince(last.0), 1)
+        let step = Int((Double(left) / whole * Double(Agent.ringSteps)).rounded(.up))
+        if step != shownStep {
+            shownStep = step
+            statusItem.button?.image = Agent.ringIcon(left: Double(step) / Double(Agent.ringSteps))
+        }
+        statusItem.button?.toolTip = "touchenv: " + clock(left) + " left"
         // Standing grants live in the Keychain, not here; looked up every 30 seconds, names only.
         if now.timeIntervalSince(standingCheckedAt) > 30 {
             standingPrograms = standingStore.list().map { tilde($0.program) }
             standingCheckedAt = now
         }
         let lines = menuLines(now: now)
+        defer {
+            for live in liveItems {
+                live.item.title = live.line + " (" + clock(max(Int(live.ends.timeIntervalSince(now).rounded(.up)), 0)) + " left)"
+            }
+        }
         guard lines != shownMenu else { return }
         shownMenu = lines
+        liveItems = []
         let menu = NSMenu()
         for line in lines {
             if line == "-" {
@@ -1880,6 +1949,7 @@ final class Agent: NSObject {
                 let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
                 item.isEnabled = false
                 menu.addItem(item)
+                if let ends = lineEnds[line] { liveItems.append((item, line, ends)) }
             }
         }
         statusItem.menu = menu

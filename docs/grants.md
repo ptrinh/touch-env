@@ -17,7 +17,8 @@ Other apps and other keys still ask. `export` always asks.
 Tick **Don't ask again for 5 minutes** on a `run` prompt (only `run` offers it; there is no flag, or an agent would
 always pass one). For those 5 minutes any command from that same app (that Claude Code session, say) gets those
 keys **without asking**, including one a booby-trapped page talked it into. Each use flashes a notice at the top
-right; the menu bar shows the time left and **Lock Now**. It never covers other apps or other keys, and ends when
+right; in the menu bar a ring around the lock shrinks as time runs out, and its menu shows each
+one's time left and **Lock Now**. It never covers other apps or other keys, and ends when
 the app quits. Each key gets its own 5 minutes from the prompt that approved it: approving another key later doesn't
 lengthen the first one's. Ticked on an SSH signing prompt, it covers signatures with that key only, never a
 `touchenv run` or `get` of it. Don't tick it for the keys that matter most.
