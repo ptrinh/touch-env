@@ -5153,6 +5153,71 @@ func removeRegisteredTemp() {
 /// touchenv run while it waits for the command: a hang-up (the terminal closed), TERM or QUIT is passed on to the
 /// command, and touchenv deletes the files once it has ended. Before the command started, the files go now and
 /// touchenv ends by that signal.
+/// How long a command run with no terminal may stay stopped before touchenv ends it, so a file secret it was given is
+/// not left on disk for good: nothing can resume it (2026-12-18: an `ssh -t` run by an agent stopped, and the SSH key
+/// stayed in its temp folder for two days).
+let stoppedLimit: TimeInterval = 10 * 60
+
+/// Whether a process is stopped (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU).
+func isStopped(_ pid: pid_t) -> Bool { bsdInfo(pid)?.pbi_status == UInt32(SSTOP) }
+
+/// A process and everything below it, parents first.
+func processTree(_ pid: pid_t) -> [pid_t] {
+    var out: [pid_t] = [pid]
+    var i = 0
+    while i < out.count, out.count < 4096 {
+        var children = [pid_t](repeating: 0, count: 256)
+        let n = Int(proc_listchildpids(out[i], &children, Int32(children.count * MemoryLayout<pid_t>.size)))
+        out += children.prefix(max(n, 0)).filter { $0 > 0 }
+        i += 1
+    }
+    return out
+}
+
+/// What, while a command has been stopped for `stopped` seconds, touchenv does: nothing, warn once, or end it. With a
+/// terminal, someone can resume it (fg), so it is left alone.
+enum StoppedStep: Equatable { case wait, warn, end }
+func stoppedStep(stopped: TimeInterval?, terminal: Bool, warned: Bool) -> StoppedStep {
+    guard let stopped, !terminal else { return .wait }
+    if stopped >= stoppedLimit { return .end }
+    return stopped >= 30 && !warned ? .warn : .wait
+}
+
+/// Waits for the command. When a Touch ID prompt made touchenv an app, its events are still handled, so macOS doesn't
+/// call it Not Responding. A command stopped with no terminal to resume it is warned about, then ended.
+func waitForCommand(_ process: Process, command: String, terminal: Bool) {
+    let pid = process.processIdentifier
+    var stoppedSince: Date?
+    var warned = false
+    while process.isRunning {
+        if let app = NSApp {
+            if let event = app.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.5), inMode: .default, dequeue: true) {
+                app.sendEvent(event)
+            }
+        } else {
+            _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.5))
+        }
+        guard process.isRunning else { break }
+        if processTree(pid).contains(where: isStopped) { stoppedSince = stoppedSince ?? Date() } else { stoppedSince = nil; warned = false }
+        switch stoppedStep(stopped: stoppedSince.map { Date().timeIntervalSince($0) }, terminal: terminal, warned: warned) {
+        case .wait:
+            break
+        case .warn:
+            warned = true
+            FileHandle.standardError.write(("touchenv: \(command) is stopped and there is no terminal to resume it (it may be "
+                + "waiting to read a password or a terminal); it is ended in \(Int(stoppedLimit / 60)) minutes. Run it without "
+                + "ssh -t, or with a way to answer it.\n").data(using: .utf8)!)
+        case .end:
+            FileHandle.standardError.write(("touchenv: \(command) stayed stopped with no terminal to resume it: ended it, "
+                + "and the secrets' files are removed\n").data(using: .utf8)!)
+            for each in processTree(pid).reversed() { kill(each, SIGKILL) }
+            process.waitUntilExit()
+            return
+        }
+    }
+    process.waitUntilExit()
+}
+
 func forwardOrCleanUp(_ signal: Int32) {
     if tempChild > 0 { kill(tempChild, signal); return }
     if tempSpawning { tempPendingSignal = signal; return }
@@ -5868,7 +5933,7 @@ case "run":
     tempChild = process.processIdentifier
     tempSpawning = false
     if tempPendingSignal != 0 { kill(tempChild, tempPendingSignal) }
-    process.waitUntilExit()
+    waitForCommand(process, command: shortCommand(argv), terminal: isatty(0) != 0 || isatty(2) != 0)
     tempChild = 0
     // What the command wrote last, and anything a program it started in the background still writes, until the
     // pipe closes; at most a few seconds, so a background program that keeps it open cannot hold touchenv.

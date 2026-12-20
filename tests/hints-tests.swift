@@ -105,5 +105,29 @@ let logged = recentAccessEntries(since: monthStart.addingTimeInterval(-25 * 60),
 check(logged.map(\.secrets) == [["A"], ["B"]], "both months: \(logged.map(\.secrets))")
 check(recentAccessEntries(since: monthStart, now: monthStart.addingTimeInterval(5 * 60)).map(\.secrets) == [["B"]], "since")
 
+// A command stopped with no terminal: warned after 30 s, ended after stoppedLimit; with a terminal, left alone.
+check(stoppedStep(stopped: nil, terminal: false, warned: false) == .wait, "running")
+check(stoppedStep(stopped: 10, terminal: false, warned: false) == .wait, "just stopped")
+check(stoppedStep(stopped: 31, terminal: false, warned: false) == .warn, "warn")
+check(stoppedStep(stopped: 60, terminal: false, warned: true) == .wait, "warned once")
+check(stoppedStep(stopped: stoppedLimit, terminal: false, warned: true) == .end, "end")
+check(stoppedStep(stopped: stoppedLimit * 10, terminal: true, warned: false) == .wait, "terminal: fg can resume it")
+
+// A real stopped grandchild (sh -c, as a command often is) is seen through the tree, and the tree can be ended.
+let wrapper = Process()
+wrapper.executableURL = URL(fileURLWithPath: "/bin/sh")
+wrapper.arguments = ["-c", "sleep 30 & kill -STOP $!; wait"]
+try! wrapper.run()
+var seenStopped = false
+for _ in 0..<50 where !seenStopped {
+    usleep(100_000)
+    seenStopped = processTree(wrapper.processIdentifier).contains(where: isStopped)
+}
+check(seenStopped, "stopped grandchild seen: tree \(processTree(wrapper.processIdentifier))")
+check(!isStopped(wrapper.processIdentifier), "the sh itself is not stopped")
+for each in processTree(wrapper.processIdentifier).reversed() { kill(each, SIGKILL) }
+wrapper.waitUntilExit()
+check(!wrapper.isRunning, "tree ended")
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
