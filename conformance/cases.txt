@@ -94,7 +94,7 @@ macos: 2 | err:touchenv: --for takes a length like 90d, 12h or 30m, 3650d at mos
 macos: 2 | err:touchenv: --uses takes a number from 1 to 1000000 | grant --always --for-program /x --uses 0 A
 macos: 2 | err:touchenv: --for takes a length like 30m, 8h or 1h30m, 24h at most | grant --for 2d --uses 1 A
 macos: 1 | err:touchenv: no standing grant: no such file | grant --always --for-program /nonexistent/touchenv-test A
-macos: 2 | err:usage: touchenv lock [--all] | lock A
+macos: 2 | err:usage: touchenv lock [NAME ...] [--everyone] [--all] | lock bad-name
 macos: 2 | err:touchenv: unknown option --all | get --all A
 macos: 2 | err:touchenv: --since takes a length like 24h, 7d or 30m | log --since soon
 macos: 2 | err:usage: touchenv log | log bad-name

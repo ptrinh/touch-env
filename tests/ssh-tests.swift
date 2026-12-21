@@ -217,6 +217,36 @@ do {
     check(Agent.coveringGrant([used], names: ["SSH_A"], above: tree, now: now) == nil, "a used-up grant covers nothing")
 }
 
+// touchenv lock from an AI agent ends only its own session's grants and approvals (2026-12-21: a session that finished
+// a release ran touchenv lock and ended another session's SSH grant, twice in a night).
+do {
+    let now = Date()
+    let sshSession = Agent.Grant(pid: 100, start: 7, who: "Claude Code", secrets: ["SSH_ID_ED25519": Data([1]), "SSH_ID_RSA": Data([2])],
+                                 expires: now + 3600, uses: 100)
+    let release = Agent.Grant(pid: 200, start: 9, who: "Claude Code", secrets: ["ASC_KEY_PATH": Data([3])], expires: now + 3600, uses: 10)
+    let approvals: [pid_t: Agent.Approval] = [
+        100: Agent.Approval(start: 7, who: "Claude Code", secrets: ["X": Agent.Kept(data: Data([4]), expires: now + 300, signOnly: false)]),
+        200: Agent.Approval(start: 9, who: "Claude Code", secrets: ["Y": Agent.Kept(data: Data([5]), expires: now + 300, signOnly: false),
+                                                                    "Z": Agent.Kept(data: Data([6]), expires: now + 300, signOnly: false)]),
+    ]
+    let mine = Agent.locking(grants: [sshSession, release], approvals: approvals, owner: (200, 9), names: [])
+    check(mine.grants.count == 1 && mine.grants[0].secrets.keys.sorted() == ["SSH_ID_ED25519", "SSH_ID_RSA"],
+          "the release session's lock keeps the SSH session's grant")
+    check(mine.ended.map(\.names) == [["ASC_KEY_PATH"]], "and ends its own: \(mine.ended)")
+    check(mine.approvals.keys.sorted() == [100], "its own 5-minute approvals end, the other session's stay")
+    let reused = Agent.locking(grants: [release], approvals: [:], owner: (200, 10), names: [])
+    check(reused.grants.count == 1 && reused.ended.isEmpty, "a reused pid owns nothing")
+    let named = Agent.locking(grants: [sshSession, release], approvals: approvals, owner: (100, 7), names: ["SSH_ID_RSA", "X"])
+    check(named.grants.map { $0.secrets.keys.sorted() } == [["SSH_ID_ED25519"], ["ASC_KEY_PATH"]], "lock NAME ends only that secret")
+    check(named.ended.map(\.names) == [["SSH_ID_RSA"]] && named.approvals[100] == nil && named.approvals[200] != nil,
+          "named: \(named.ended)")
+    let everyone = Agent.locking(grants: [sshSession, release], approvals: approvals, owner: nil, names: [])
+    check(everyone.grants.isEmpty && everyone.approvals.isEmpty && everyone.ended.count == 2, "a person's lock ends them all")
+    let everyoneNamed = Agent.locking(grants: [sshSession, release], approvals: approvals, owner: nil, names: ["Y"])
+    check(everyoneNamed.grants.count == 2 && everyoneNamed.approvals[200]?.secrets.keys.sorted() == ["Z"],
+          "lock --everyone Y: only Y")
+}
+
 // MARK: The agent socket: sealed messages, replays, per-secret approvals
 
 do {

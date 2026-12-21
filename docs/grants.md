@@ -140,8 +140,15 @@ with no secret ends). Grants stay on this Mac: export and import don't carry the
 ```sh
 touchenv grant --list        # standing grants, timed grants and 5-minute approvals
 touchenv lock                # ends every 5-minute approval and timed grant, and says which standing grants remain
+touchenv lock NAME ...       # only those secrets' approvals and grants
+touchenv lock --everyone     # from an AI agent: everyone's, not just its own (below)
 touchenv lock --all          # ends standing grants too
 ```
+
+Run by an AI agent (Claude Code, Codex…), `touchenv lock` ends only what was given to **that session**: the grants
+asked for from it and its own 5-minute approvals. Another session of the same agent keeps its grants, so one session
+finishing a release doesn't cut off another that is halfway through work over SSH. It says how many other grants are
+still on; `--everyone` ends them too. Typed by you, and **Lock Now** in the menu bar, still end everyone's.
 
 **Lock Now** in the menu bar ends 5-minute approvals and timed grants and leaves standing grants on. The menu bar
 icon shows only while a 5-minute approval or timed grant is on; its menu then also lists the standing grants.

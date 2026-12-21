@@ -23,7 +23,9 @@
 //   touchenv grant --totp CODE --for 8h --uses 20 NAME [NAME2 ...]
 //                              a code from an authenticator app approves a timed grant of synced secrets instead of
 //                              Touch ID, from afar (see "A code from an authenticator app" below)
-//   touchenv lock [--all]      end every approval now (5-minute ones and timed grants; --all: standing ones too)
+//   touchenv lock [NAME ...] [--everyone] [--all]
+//                              end approvals now (5-minute ones and timed grants; only NAME's when given). Run by an
+//                              AI agent, only that session's; --everyone: everyone's; --all: standing ones too
 //   touchenv log [--since 7d] [--summary] [NAME ...]
 //                              the access log: every read, who asked, the outcome; never a value; kept two years
 //   touchenv import --begin    on a new Mac: make a one-time receiving key, print it as tenv1:… and a check code
@@ -90,7 +92,7 @@ import LocalAuthenticationEmbeddedUI
 import OpenDirectory
 import Security
 
-let version = "1.9.5"
+let version = "1.9.6"
 let service = "touchenv"
 let usage = """
 touchenv \(version) — secrets in the macOS Keychain, every read behind Touch ID
@@ -130,8 +132,10 @@ touchenv \(version) — secrets in the macOS Keychain, every read behind Touch I
                                         approve timed grants from afar with a code from an authenticator app:
                                         touchenv grant --totp CODE --for 8h --uses 20 NAME ... (synced
                                         secrets only; see docs/grants.md)
-  touchenv lock [--all]                 end every 5-minute approval and timed grant now; --all ends
-                                        standing grants too
+  touchenv lock [NAME ...] [--everyone] [--all]
+                                        end 5-minute approvals and timed grants now (only NAME's when
+                                        given). Run by an AI agent: only that session's; --everyone ends
+                                        everyone's. --all ends standing grants too
   touchenv log [--since 7d] [--summary] [NAME ...]
                                         the access log: every read, who asked, the outcome; never a value.
                                         Kept two years (touchenv log --help)
@@ -1800,18 +1804,48 @@ final class Agent: NSObject {
             }
             return ["ok": true, "on": on]
         case "lock":
-            return lockAll()
+            // From an AI agent, only what was given to it (that app, that session): one session finishing its work must
+            // not end another's grants. A person, or --everyone, ends them all.
+            let names = message["names"] as? [String] ?? []
+            return message["mine"] as? Bool == true ? lock(owner: (who.pid, who.start), names: names) : lock(names: names)
         default: break
         }
         return ["ok": false]
     }
 
-    func lockAll() -> [String: Any] {
-        let ended = grants.map { ($0.who, $0.secrets.keys.sorted()) }
-        approvals.removeAll()
-        grants.removeAll()
+    func lockAll() -> [String: Any] { lock(names: []) }
+
+    /// Ends the 5-minute approvals and timed grants of `owner` (a requester's pid and start; nil: everyone's), only
+    /// for `names` when there are any. Says what ended and how many grants are left.
+    func lock(owner: (pid: pid_t, start: UInt64)? = nil, names: [String]) -> [String: Any] {
+        let (keptGrants, endedGrants, keptApprovals) = Agent.locking(grants: grants, approvals: approvals, owner: owner, names: names)
+        grants = keptGrants
+        approvals = keptApprovals
         DispatchQueue.main.async { self.tick() }
-        return ["ok": true, "ended": ended.map { ["who": $0.0, "names": $0.1] }]
+        return ["ok": true, "ended": endedGrants.map { ["who": $0.who, "names": $0.names] }, "left": grants.count]
+    }
+
+    /// The grants and approvals kept after a lock, and what it ended of the grants (whose, which secrets).
+    static func locking(grants: [Grant], approvals: [pid_t: Approval], owner: (pid: pid_t, start: UInt64)?, names: [String])
+        -> (grants: [Grant], ended: [(who: String, names: [String])], approvals: [pid_t: Approval]) {
+        let mine = { (pid: pid_t, start: UInt64) in owner.map { $0.pid == pid && $0.start == start } ?? true }
+        var kept: [Grant] = [], ended: [(who: String, names: [String])] = []
+        for grant in grants {
+            guard mine(grant.pid, grant.start) else { kept.append(grant); continue }
+            let gone = names.isEmpty ? Array(grant.secrets.keys) : grant.secrets.keys.filter(names.contains)
+            if !gone.isEmpty { ended.append((grant.who, gone.sorted())) }
+            var rest = grant
+            for name in gone { rest.secrets[name] = nil }
+            if !rest.secrets.isEmpty { kept.append(rest) }
+        }
+        var keptApprovals: [pid_t: Approval] = [:]
+        for (pid, approval) in approvals {
+            guard mine(pid, approval.start) else { keptApprovals[pid] = approval; continue }
+            var rest = approval
+            rest.secrets = names.isEmpty ? [:] : rest.secrets.filter { !names.contains($0.key) }
+            if !rest.secrets.isEmpty { keptApprovals[pid] = rest }
+        }
+        return (kept, ended, keptApprovals)
     }
 
     /// The grant that covers a process (`above`: it and its ancestors) for every one of `names`, if any.
@@ -5538,6 +5572,7 @@ var grantUses: Int?
 var grantUsesText = ""
 var always = false, forProgram: String?, listGrants = false, revokeProgram: String?, revokeAll = false
 var lockAll = false
+var lockEveryone = false
 var usePassword = false
 var grantCode: String?
 var totpMaxLength: TimeInterval?, totpMaxUses: Int?
@@ -5594,6 +5629,9 @@ while let option = args.first, option.hasPrefix("--"), option != "--" {
         args.removeFirst()
     } else if option == "--all", command == "lock" {
         lockAll = true
+        args.removeFirst()
+    } else if option == "--everyone", command == "lock" {
+        lockEveryone = true
         args.removeFirst()
     } else if option == "--since", command == "log", args.count > 1 {
         guard let length = parseLength(args[1]) else { die("touchenv: --since takes a length like 24h, 7d or 30m", 2) }
@@ -6159,14 +6197,26 @@ case "totp":
     }
 
 case "lock":
-    guard args.isEmpty else { die("usage: touchenv lock [--all]", 2) }
-    let who = requester().name
-    if let reply = askAgent(["op": "lock"]) {
+    guard args.allSatisfy(validName) else { die("usage: touchenv lock [NAME ...] [--everyone] [--all]", 2) }
+    let asker = requester()
+    let who = asker.name
+    // An AI agent ends only its own (that session's); a person, or --everyone, ends them all.
+    let mine = asker.isAgent && !lockEveryone
+    let only = args.isEmpty ? "" : " for " + args.joined(separator: ", ")
+    if let reply = askAgent(["op": "lock", "mine": mine, "names": args]) {
         for ended in reply["ended"] as? [[String: Any]] ?? [] {
             logAccess(AccessEntry(event: "revoke", secrets: ended["names"] as? [String] ?? [], outcome: "lock",
                                   who: ended["who"] as? String ?? "", note: "timed grant ended by touchenv lock, asked by \(who)"))
         }
-        print("locked: every 5-minute approval and timed grant ended")
+        if mine {
+            print("locked: \(who)'s 5-minute approvals and timed grants\(only) ended (this session's only)")
+            if let left = reply["left"] as? Int, left > 0 {
+                print("\(left) timed grant\(left == 1 ? "" : "s") of other apps or sessions still on: touchenv grant --list "
+                      + "shows them; touchenv lock --everyone ends them")
+            }
+        } else {
+            print("locked: every 5-minute approval and timed grant\(only) ended")
+        }
     } else {
         print("no 5-minute approval or timed grant to lock")
     }
