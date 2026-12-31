@@ -38,9 +38,9 @@ jobs:
       ARCH: ${{ matrix.arch }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The installer's recipe from the branch the workflow runs on (an older tag may predate it); the exe itself
+      # comes from the release, below.
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag }}
 
       - name: The signed touchenv.exe from the release
         run: |
