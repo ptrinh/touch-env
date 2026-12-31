@@ -8,6 +8,8 @@
   - Adds the folder to the system PATH; uninstalling removes it and the files. Nothing of the user's (the store in
     %LOCALAPPDATA%\touchenv, the service, the SSH agent) is touched: `touchenv service uninstall` and
     `touchenv ssh agent uninstall` remove those, as with the zip.
+  - A Start menu shortcut, "touchenv", opens a Command Prompt showing `touchenv help`: it is a command-line tool,
+    and this is what launching it from the Start menu or the Store does.
   - Silent install and uninstall work as for any MSI (msiexec /i touchenv.msi /qn, msiexec /x … /qn).
   - The UpgradeCode never changes: a newer MSI replaces an older one, of either architecture.
 -->
@@ -41,10 +43,21 @@
       </Directory>
     </StandardDirectory>
 
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut">
+        <Shortcut Id="StartMenuShortcut" Name="touchenv" Description="API keys and SSH keys behind Windows Hello"
+                  Target="[System64Folder]cmd.exe" Arguments="/k &quot;&quot;[INSTALLFOLDER]touchenv.exe&quot; help&quot;"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKLM" Key="Software\touchenv" Name="StartMenuShortcut" Type="integer" Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
     <Feature Id="Main">
       <ComponentRef Id="TouchenvExe" />
       <ComponentRef Id="License" />
       <ComponentRef Id="SystemPath" />
+      <ComponentRef Id="StartMenuShortcut" />
     </Feature>
   </Package>
 </Wix>

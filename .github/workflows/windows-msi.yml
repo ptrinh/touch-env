@@ -86,9 +86,15 @@ jobs:
           if ($out -notmatch [regex]::Escape($env:VERSION)) { throw "touchenv on PATH says '$out'" }
           "installed: $out"
           if (Test-Path (Join-Path $env:ProgramFiles 'touchenv')) { throw "the MSI touched the service's folder" }
+          $lnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\touchenv.lnk'
+          if (-not (Test-Path $lnk)) { throw "no Start menu shortcut at $lnk" }
+          $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+          "shortcut: $($sc.TargetPath) $($sc.Arguments)"
+          if ($sc.Arguments -notmatch 'touchenv\.exe" help') { throw "the shortcut doesn't run touchenv help: $($sc.Arguments)" }
           $p = Start-Process msiexec -ArgumentList '/x', $env:MSI, '/qn', '/norestart', '/l*v', 'uninstall.log' -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 40; throw "uninstall exited $($p.ExitCode)" }
           if (Test-Path $dir) { throw "$dir is still there after uninstall" }
+          if (Test-Path $lnk) { throw "the Start menu shortcut is still there after uninstall" }
           $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
           if ($machinePath.Split(';') -contains "$dir\") { throw "$dir is still on the system PATH" }
           "uninstalled cleanly"
