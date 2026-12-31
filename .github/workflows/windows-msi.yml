@@ -1,0 +1,100 @@
+# touchenv for Windows as an MSI (windows/installer/touchenv.wxs), for the Microsoft Store.
+#
+# Run by hand after a release's Windows zips are attached (windows/release.sh, then gh release upload):
+#   gh workflow run windows-msi -f tag=v1.9.1
+# It takes the signed touchenv.exe out of that release's zips (checking each zip against its .sha256 and the exe's
+# Authenticode signature), builds one MSI per architecture with WiX, then installs, runs and uninstalls each on a
+# runner of that architecture. The MSIs come out UNSIGNED, as the run's artifacts: windows/sign-msi.sh downloads,
+# signs (Azure Trusted Signing, as the exe) and verifies them on the maintainer's Mac. Nothing here is attached to
+# the release, and no signing credential is used.
+name: windows-msi
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag whose Windows zips to package, e.g. v1.9.1"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  msi:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TAG: ${{ inputs.tag }}
+      ARCH: ${{ matrix.arch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: The signed touchenv.exe from the release
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)$') { throw "tag must look like v1.2.3: $env:TAG" }
+          $version = $Matches[1]
+          "VERSION=$version" | Out-File -Append $env:GITHUB_ENV
+          $zip = "touchenv-$version-windows-$env:ARCH.zip"
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p $zip -p "$zip.sha256" -D release
+          if ($LASTEXITCODE) { throw "can't download $zip from $env:TAG" }
+          $want = (Get-Content "release/$zip.sha256" -Raw).Split(' ')[0].Trim().ToLower()
+          $got = (Get-FileHash "release/$zip" -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "$zip does not match its .sha256" }
+          Expand-Archive "release/$zip" -DestinationPath payload
+          $sig = Get-AuthenticodeSignature payload/touchenv.exe
+          if ($sig.Status -ne 'Valid') { throw "touchenv.exe is not validly signed: $($sig.Status) $($sig.StatusMessage)" }
+          "signed by: $($sig.SignerCertificate.Subject)"
+          $out = & ./payload/touchenv.exe --version
+          if ($out -notmatch [regex]::Escape($version)) { throw "touchenv.exe says '$out', not $version" }
+
+      - name: Build the MSI (WiX 5)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          $msi = "touchenv-$env:VERSION-windows-$env:ARCH.msi"
+          wix build windows/installer/touchenv.wxs -arch $env:ARCH -d "Version=$env:VERSION" -d "SourceDir=payload" -o $msi
+          if ($LASTEXITCODE) { throw "wix build failed" }
+          "MSI=$msi" | Out-File -Append $env:GITHUB_ENV
+          Get-Item $msi | Format-List Name, Length
+
+      - name: Install, run, uninstall (silently, as the Store does)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:ProgramFiles 'touchenv CLI'
+          $p = Start-Process msiexec -ArgumentList '/i', $env:MSI, '/qn', '/norestart', '/l*v', 'install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "install exited $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\touchenv.exe")) { throw "touchenv.exe not in $dir" }
+          $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          if (-not ($machinePath.Split(';') -contains "$dir\")) { throw "$dir is not on the system PATH: $machinePath" }
+          # A new process, with the PATH as it is now in the registry.
+          $env:Path = $machinePath + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          $out = & touchenv --version
+          if ($out -notmatch [regex]::Escape($env:VERSION)) { throw "touchenv on PATH says '$out'" }
+          "installed: $out"
+          if (Test-Path (Join-Path $env:ProgramFiles 'touchenv')) { throw "the MSI touched the service's folder" }
+          $p = Start-Process msiexec -ArgumentList '/x', $env:MSI, '/qn', '/norestart', '/l*v', 'uninstall.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 40; throw "uninstall exited $($p.ExitCode)" }
+          if (Test-Path $dir) { throw "$dir is still there after uninstall" }
+          $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          if ($machinePath.Split(';') -contains "$dir\") { throw "$dir is still on the system PATH" }
+          "uninstalled cleanly"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: touchenv-msi-${{ matrix.arch }}
+          path: ${{ env.MSI }}
+          if-no-files-found: error

@@ -1,0 +1,50 @@
+<!--
+  touchenv for Windows as an MSI (WiX 5), for the Microsoft Store and anyone who prefers an installer to the zip.
+  Built by .github/workflows/windows-msi.yml from the signed touchenv.exe of a release, one MSI per architecture
+  (wix build -arch x64|arm64 -d Version=… -d SourceDir=…); signed afterwards by windows/sign-msi.sh.
+
+  - Per machine, in "C:\Program Files\touchenv CLI": NOT "C:\Program Files\touchenv", which `touchenv service install`
+    owns (it copies the exe there for the service and `touchenv service uninstall` removes that folder).
+  - Adds the folder to the system PATH; uninstalling removes it and the files. Nothing of the user's (the store in
+    %LOCALAPPDATA%\touchenv, the service, the SSH agent) is touched: `touchenv service uninstall` and
+    `touchenv ssh agent uninstall` remove those, as with the zip.
+  - Silent install and uninstall work as for any MSI (msiexec /i touchenv.msi /qn, msiexec /x … /qn).
+  - The UpgradeCode never changes: a newer MSI replaces an older one, of either architecture.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="touchenv" Manufacturer="Phil Trinh" Version="$(Version)" Scope="perMachine"
+           UpgradeCode="C078E06E-2F36-4499-AEBF-4D7C8137A9B4" Compressed="yes" Language="1033">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of touchenv is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ptrinh/touch-env" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/ptrinh/touch-env/blob/main/docs/windows.md" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/ptrinh/touch-env/releases" />
+    <Property Id="ARPCOMMENTS" Value="API keys and SSH keys behind Windows Hello" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="touchenv CLI">
+        <Component Id="TouchenvExe">
+          <File Id="TouchenvExe" Source="$(SourceDir)\touchenv.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="License">
+          <File Id="License" Source="$(SourceDir)\LICENSE" Name="LICENSE.txt" KeyPath="yes" />
+        </Component>
+        <Component Id="SystemPath">
+          <Environment Id="SystemPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes"
+                       Permanent="no" />
+          <RegistryValue Root="HKLM" Key="Software\touchenv" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]"
+                         KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentRef Id="TouchenvExe" />
+      <ComponentRef Id="License" />
+      <ComponentRef Id="SystemPath" />
+    </Feature>
+  </Package>
+</Wix>
