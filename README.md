@@ -245,6 +245,11 @@ The whole picture, including what a typed password and a standing grant don't pr
 laptop (`.env` files, shell history, SSH keys without a passphrase, tokens in AI agent configs) and the other
 open doors, so you know what to move into touch-env.
 
+## Privacy
+
+touchenv collects nothing and sends nothing: no telemetry, no accounts, no network code. What it keeps on your
+computer, for how long and how to delete it: [PRIVACY.md](PRIVACY.md).
+
 ## License
 
 MIT
