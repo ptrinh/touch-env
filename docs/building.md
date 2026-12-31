@@ -99,5 +99,21 @@ it. The signing target (`TOUCHENV_SIGN_ENDPOINT`, `TOUCHENV_SIGN_ACCOUNT`, `TOUC
 `TOUCHENV_EXPECTED_PUBLISHER`) comes from the environment or the git-ignored `windows/signing.local.env`; the token
 from `az login`. Without a target it refuses; `--unsigned` makes `-UNSIGNED` zips for testing only.
 
+Then the MSIs, for the Microsoft Store (and anyone who prefers an installer):
+
+```sh
+gh workflow run windows-msi -f tag=v<version>    # on GitHub: an MSI per architecture from the release's signed exe
+windows/sign-msi.sh v<version>                   # downloads them, signs, verifies, writes dist/*.msi and .sha256
+gh release upload v<version> dist/touchenv-<version>-windows-*.msi dist/touchenv-<version>-windows-*.msi.sha256 --clobber
+```
+
+[`windows-msi.yml`](../.github/workflows/windows-msi.yml) takes `touchenv.exe` out of the release's zips (checked
+against each `.sha256` and its Authenticode signature), builds the MSI with WiX from
+[`windows/installer/touchenv.wxs`](../windows/installer/touchenv.wxs), then installs it silently, runs `touchenv
+--version` from the PATH and uninstalls it, on an x64 and an arm64 runner. The MSI installs per machine in
+`C:\Program Files\touchenv CLI` (the service keeps its own copy in `C:\Program Files\touchenv`) and puts it on the
+system PATH. [`windows/sign-msi.sh`](../windows/sign-msi.sh) signs with the same target and checks as
+`windows/release.sh` (both use [`windows/signing.sh`](../windows/signing.sh)).
+
 Publishing the GitHub release also runs [`windows.yml`](../.github/workflows/windows.yml), which only tests the
 tagged source on Windows: it no longer builds or attaches anything.
